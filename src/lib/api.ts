@@ -42,39 +42,10 @@ interface ExternalStatsResponse {
 }
 
 const API_BASE_URL = process.env.API_URI || 'https://statistics.xydx.net/';
-const API_BASE_URL_OP = process.env.API_URI_OP || 'https://statistics-op.xydx.net/';
-
-export type ApiEnvironment = 'standard' | 'operational';
-let currentEnv: ApiEnvironment = (localStorage.getItem('api_env') as ApiEnvironment) || 'standard';
-
-export function setApiEnv(env: ApiEnvironment) {
-  currentEnv = env;
-  localStorage.setItem('api_env', env);
-  window.dispatchEvent(new CustomEvent('app-refresh'));
-}
-
-export function getApiEnv(): ApiEnvironment {
-  return currentEnv;
-}
-
-function getBaseUrl() {
-  return currentEnv === 'operational' ? API_BASE_URL_OP : API_BASE_URL;
-}
-
-// Global map to store source information for channel groups
-let groupSourceMap = new Map<string, ApiEnvironment>();
 
 export async function fetchMeta(): Promise<MetaData> {
   try {
     const channelsList = await get_channel_list();
-    
-    // Clear and rebuild the map
-    groupSourceMap.clear();
-    channelsList.forEach(c => {
-      if (c.group && c.source) {
-        groupSourceMap.set(c.group, c.source);
-      }
-    });
 
     // Extract unique groups and filter out empty ones
     const uniqueGroups = Array.from(new Set(
@@ -101,15 +72,6 @@ export interface StatsResponse {
     total_revenue: number;
     avg_dau: number;
   };
-}
-
-function getBaseUrlForParams(channels?: string[]) {
-  if (channels && channels.length > 0 && channels[0] !== '全部') {
-    const source = groupSourceMap.get(channels[0]);
-    if (source === 'operational') return API_BASE_URL_OP;
-    if (source === 'standard') return API_BASE_URL;
-  }
-  return getBaseUrl();
 }
 
 async function fetchSingleStats(baseUrl: string, query: URLSearchParams): Promise<StatsResponse> {
@@ -215,53 +177,9 @@ export async function fetchStats(params: {
       query.append('group', params.channels[0]);
     }
     
-    let stats1: StatsResponse;
-    let stats2: StatsResponse | null = null;
+    const statsRes = await fetchSingleStats(API_BASE_URL, query);
 
-    if (isAll) {
-      [stats1, stats2] = await Promise.all([
-        fetchSingleStats(API_BASE_URL, query),
-        fetchSingleStats(API_BASE_URL_OP, query)
-      ]);
-    } else {
-      const baseUrl = getBaseUrlForParams(params.channels);
-      stats1 = await fetchSingleStats(baseUrl, query);
-    }
-    
-    // Merge results if we have two responses
-    const mergedMap = new Map<string, DailyStats>();
-    const processStats = (s: DailyStats[]) => {
-      s.forEach(item => {
-        const existing = mergedMap.get(item.date);
-        if (existing) {
-          existing.dau += item.dau;
-          existing.new_users += item.new_users;
-          existing.revenue += item.revenue;
-          
-          existing.login_count2 = (existing.login_count2 || 0) + (item.login_count2 || 0);
-          existing.login_count7 = (existing.login_count7 || 0) + (item.login_count7 || 0);
-          existing.register_count2 = (existing.register_count2 || 0) + (item.register_count2 || 0);
-          existing.register_count7 = (existing.register_count7 || 0) + (item.register_count7 || 0);
-        } else {
-          mergedMap.set(item.date, { ...item });
-        }
-      });
-    };
-
-    processStats(stats1.stats);
-    if (stats2) processStats(stats2.stats);
-
-    mergedMap.forEach(item => {
-      const reg2 = item.register_count2 || 0;
-      const log2 = item.login_count2 || 0;
-      item.retention_1d = reg2 > 0 ? log2 / reg2 : 0;
-
-      const reg7 = item.register_count7 || 0;
-      const log7 = item.login_count7 || 0;
-      item.retention_7d = reg7 > 0 ? log7 / reg7 : 0;
-    });
-
-    let results = Array.from(mergedMap.values()).sort((a, b) => {
+    let results = [...statsRes.stats].sort((a, b) => {
       const da = dayjs(a.date).valueOf();
       const db = dayjs(b.date).valueOf();
       return (isNaN(da) ? 0 : da) - (isNaN(db) ? 0 : db);
@@ -368,76 +286,14 @@ export async function fetchBasicStats(params: {
       query.append('group', params.channels[0]);
     }
     
-    let res1: { stats: BasicStatsItem[]; summary: BasicStatsSummary } | null;
-    let res2: { stats: BasicStatsItem[]; summary: BasicStatsSummary } | null = null;
+    const res = await fetchSingleBasicStats(API_BASE_URL, query);
+    if (!res) return null;
 
-    if (isAll) {
-      const baseUrl1 = API_BASE_URL;
-      const baseUrl2 = API_BASE_URL_OP;
-      [res1, res2] = await Promise.all([
-        fetchSingleBasicStats(baseUrl1, query),
-        fetchSingleBasicStats(baseUrl2, query)
-      ]);
-    } else {
-      const baseUrl = getBaseUrlForParams(params.channels);
-      res1 = await fetchSingleBasicStats(baseUrl, query);
-    }
-
-    if (!res1 && !res2) return null;
-    if (!res2) return res1;
-    if (!res1) return res2;
-
-    // Merge logic
-    const mergedStatsMap = new Map<string, BasicStatsItem>();
-    const mergeStats = (items: BasicStatsItem[]) => {
-      items.forEach(item => {
-        const existing = mergedStatsMap.get(item.date);
-        if (existing) {
-          existing.new_devices += item.new_devices;
-          existing.new_accounts += item.new_accounts;
-          existing.active_accounts += item.active_accounts;
-          existing.old_pay_users += item.old_pay_users;
-          existing.total_pay_users += item.total_pay_users;
-          existing.pay_amount_cny += item.pay_amount_cny;
-          existing.pay_amount_usd += item.pay_amount_usd;
-          // Rates and ARPUs are weighted, but simple average for now given the lack of raw counts
-          existing.pay_rate = (existing.pay_rate + item.pay_rate) / 2;
-          existing.new_pay_rate = (existing.new_pay_rate + item.new_pay_rate) / 2;
-          existing.active_pay_rate = (existing.active_pay_rate + item.active_pay_rate) / 2;
-          existing.new_device_arpu = (existing.new_device_arpu + item.new_device_arpu) / 2;
-          existing.new_account_arpu = (existing.new_account_arpu + item.new_account_arpu) / 2;
-          existing.pay_arpu = (existing.pay_arpu + item.pay_arpu) / 2;
-        } else {
-          mergedStatsMap.set(item.date, { ...item });
-        }
-      });
-    };
-
-    mergeStats(res1.stats);
-    mergeStats(res2.stats);
-
-    const finalStats = Array.from(mergedStatsMap.values()).sort((a, b) => dayjs(b.date).diff(dayjs(a.date)));
-
-    const mergedSummary: BasicStatsSummary = {
-      total_pay_amount_cny: finalStats.reduce((acc, s) => acc + s.pay_amount_cny, 0),
-      total_pay_amount_usd: finalStats.reduce((acc, s) => acc + s.pay_amount_usd, 0),
-      total_devices: finalStats.reduce((acc, s) => acc + s.new_devices, 0), // approximating from new
-      total_accounts: finalStats.reduce((acc, s) => acc + s.new_accounts, 0),
-      new_player_total: finalStats.reduce((acc, s) => acc + s.new_accounts, 0),
-      new_pay_users: finalStats.reduce((acc, s) => acc + (s.total_pay_users - s.old_pay_users), 0),
-      new_pay_rate: finalStats.length > 0 ? (finalStats.reduce((acc, s) => acc + s.new_pay_rate, 0) / finalStats.length) : 0,
-      new_arpu: finalStats.length > 0 ? (finalStats.reduce((acc, s) => acc + s.new_account_arpu, 0) / finalStats.length) : 0,
-      new_arppu: finalStats.length > 0 ? (finalStats.reduce((acc, s) => acc + (s.pay_amount_cny / Math.max(1, s.total_pay_users - s.old_pay_users)), 0) / finalStats.length) : 0,
-      active_player_total: finalStats.length > 0 ? Math.max(...finalStats.map(s => s.active_accounts)) : 0,
-      active_pay_users: finalStats.length > 0 ? Math.max(...finalStats.map(s => s.total_pay_users)) : 0,
-      active_pay_rate: finalStats.length > 0 ? (finalStats.reduce((acc, s) => acc + s.active_pay_rate, 0) / finalStats.length) : 0,
-      active_arpu: finalStats.length > 0 ? (finalStats.reduce((acc, s) => acc + (s.pay_amount_cny / Math.max(1, s.active_accounts)), 0) / finalStats.length) : 0,
-      active_arppu: finalStats.length > 0 ? (finalStats.reduce((acc, s) => acc + s.pay_arpu, 0) / finalStats.length) : 0,
-    };
+    const sortedStats = [...res.stats].sort((a, b) => dayjs(b.date).diff(dayjs(a.date)));
 
     return {
-      stats: finalStats,
-      summary: mergedSummary
+      stats: sortedStats,
+      summary: res.summary
     };
   } catch (error) {
     console.error('Failed to fetch basic stats:', error);
@@ -451,7 +307,6 @@ export interface ChannelItem {
   group: string;
   id: number;
   name: string;
-  source?: ApiEnvironment;
 }
 
 interface ChannelListApiResponse {
@@ -461,37 +316,19 @@ interface ChannelListApiResponse {
 
 export async function get_channel_list(): Promise<ChannelItem[]> {
   try {
-    const fetchFrom = async (baseUrl: string, env: ApiEnvironment): Promise<ChannelItem[]> => {
-      try {
-        const response = await fetch(`${baseUrl}admin/channel/list`);
-        if (!response.ok) return [];
-        const json: ChannelListApiResponse = await response.json();
-        if (json.code === 1 && Array.isArray(json.data)) {
-          return json.data.map(item => ({ ...item, source: env }));
-        }
-        return [];
-      } catch (e) {
-        console.error(`Error fetching from ${env}:`, e);
-        return [];
-      }
-    };
-
-    const [list1, list2] = await Promise.all([
-      fetchFrom(API_BASE_URL, 'standard'),
-      fetchFrom(API_BASE_URL_OP, 'operational')
-    ]);
-
-    // Merge and deduplicate by id + source to avoid collisions
-    const combined = [...list1, ...list2];
-    const uniqueMap = new Map<string, ChannelItem>();
-    combined.forEach(item => {
-      const key = `${item.id}-${item.source}`;
-      uniqueMap.set(key, item);
-    });
-
-    return Array.from(uniqueMap.values());
+    const response = await fetch(`${API_BASE_URL}admin/channel/list`);
+    if (!response.ok) return [];
+    const json: ChannelListApiResponse = await response.json();
+    if (json.code === 1 && Array.isArray(json.data)) {
+      const uniqueMap = new Map<number, ChannelItem>();
+      json.data.forEach(item => {
+        uniqueMap.set(item.id, item);
+      });
+      return Array.from(uniqueMap.values());
+    }
+    return [];
   } catch (error) {
-    console.error('Failed to fetch merged channel list:', error);
+    console.error('Failed to fetch channel list:', error);
     return [];
   }
 }
@@ -592,9 +429,7 @@ export async function fetchRetentionStats(params: {
       window.location.hostname.includes('192.168.')
     );
 
-    const primaryBase = isTestEnv
-      ? 'http://192.168.1.180:85/'
-      : (isAll ? getBaseUrl() : getBaseUrlForParams(params.channels));
+    const primaryBase = isTestEnv ? 'http://192.168.1.180:85/' : API_BASE_URL;
 
     console.log('[Retention] Querying primary base URL:', primaryBase);
 
@@ -605,9 +440,7 @@ export async function fetchRetentionStats(params: {
     }
 
     // Fallback: try secondary base URL sequentially only if primary returns no data
-    const fallbackBase = isTestEnv
-      ? (isAll ? getBaseUrl() : getBaseUrlForParams(params.channels))
-      : 'http://192.168.1.180:85/';
+    const fallbackBase = isTestEnv ? API_BASE_URL : 'http://192.168.1.180:85/';
 
     if (fallbackBase !== primaryBase) {
       console.log('[Retention] Primary returned no data, trying fallback base URL:', fallbackBase);

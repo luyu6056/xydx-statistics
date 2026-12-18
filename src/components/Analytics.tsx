@@ -50,7 +50,7 @@ export function Analytics() {
 
   useEffect(() => {
     loadData();
-  }, [refreshTrigger, dateRange]);
+  }, [refreshTrigger, dateRange, channel, server]);
 
   const setRangeType = (type: 'yesterday' | '7days' | '30days') => {
     const end = new Date();
@@ -84,7 +84,8 @@ export function Analytics() {
     try {
       const data = await fetchBasicStats({
         startDate: formatRangeDate(dateRange.startDate),
-        endDate: formatRangeDate(dateRange.endDate)
+        endDate: formatRangeDate(dateRange.endDate),
+        channels: channel !== '全部' ? [channel] : undefined
       });
 
       if (data) {
@@ -112,8 +113,8 @@ export function Analytics() {
 
           return {
             ...s,
-            server: '全部',
-            channel: '全渠道',
+            server: server !== '全部' ? server : '全部',
+            channel: channel !== '全部' ? channel : '全渠道',
             active_devices,
             account_arpu,
             device_arpu,
